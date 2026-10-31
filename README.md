@@ -28,7 +28,7 @@ Ninja and MSVC through Visual Studio (Build Tools).
 | Command | Does |
 |---|---|
 | `pdtool doctor` | checks everything above and the device |
-| `pdtool build [dir] -t sim\|device\|all [--release]` | CMake + Ninja builds into `build/sim`, `build/simrel`, `build/device` |
+| `pdtool build [dir] -t sim\|device\|all [--release] [-k]` | CMake + Ninja builds into `build/sim`, `build/simrel`, `build/device` (`-k`: keep going past errors) |
 | `pdtool sim run X.pdx --script s.txt --out dir` | runs a scripted test in the Simulator; prints the log, saves PNG screenshots and a frame-time table |
 | `pdtool sim kill` / `sim data X.pdx` | stop Simulators / print the game's Data folder |
 | `pdtool device info` | firmware, serial number, battery |
@@ -81,9 +81,12 @@ quit                # "pdt done"
 In the Simulator the script is `Data/<bundleID>/pdt/script.txt`; on the device `pdtool device run
 --script` sends the lines with the console's `msg` as soon as the game prints "pdt ready". The
 same script gives the same frames on both. Device builds also get weak newlib stubs (`_write`,
-`_exit`...) that `snprintf`, `atof` or `abort` need.
+`_exit`...) that `snprintf`, `atof` or `abort` need. In the Windows Simulator a crash of the game is
+logged as "pdt crash" lines with the call stack (function, file, line) before the Simulator
+closes, and `pdt_symbol(address)` names any code or data address.
 
-`examples/selftest` is a small game that exercises all of it:
+`examples/selftest` is a small game that exercises all of it (and `call membench` measures the
+device's memories and instruction cache, see `docs/hardware.md`):
 
 ```
 python pdtool.py build examples/selftest -t all

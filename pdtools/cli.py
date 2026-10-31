@@ -48,7 +48,7 @@ def cmd_doctor(a):
 
 def cmd_build(a):
     from . import build
-    build.build(a.project, a.target, a.release, a.clean, a.define or (), a.jobs)
+    build.build(a.project, a.target, a.release, a.clean, a.define or (), a.jobs, a.keep_going)
 
 
 def cmd_sim(a):
@@ -235,6 +235,7 @@ def main(argv=None):
     b.add_argument('--clean', action='store_true')
     b.add_argument('-D', dest='define', action='append', help='CMake cache variable NAME=VALUE (reconfigures)')
     b.add_argument('-j', dest='jobs', type=int)
+    b.add_argument('-k', '--keep-going', action='store_true', help='compile everything that can be, to see every error')
     b.set_defaults(func=cmd_build)
 
     s = sub.add_parser('sim', help='Playdate Simulator')

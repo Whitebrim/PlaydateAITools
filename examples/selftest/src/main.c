@@ -1,5 +1,6 @@
 // selftest -- a small game to check PlaydateAITools end to end: script input, screenshots,
-// frame times, the trace's load offset. `call load N` adds N units of busy work per frame.
+// frame times, the trace's load offset. `call load N` adds N units of busy work per frame;
+// `call membench` measures the device's memories (membench.c).
 
 #include <math.h>
 #include <stdlib.h>
@@ -16,6 +17,10 @@ static int load;
 static float x = 200, y = 120;
 static int presses;
 
+void membench_run(PlaydateAPI* playdate);
+void membench_stack_room(const char* when);
+static int benchPending;
+
 static int command(const char* text, void* userdata)
 {
 	(void)userdata;
@@ -23,6 +28,11 @@ static int command(const char* text, void* userdata)
 	{
 		load = atoi(text + 5);
 		pdt_log("selftest load %d", load);
+		return 1;
+	}
+	if ( strcmp(text, "membench") == 0 )
+	{
+		benchPending = 1;  // run from the update callback, on its stack
 		return 1;
 	}
 	return 0;
@@ -39,6 +49,11 @@ static int update(void* userdata)
 {
 	(void)userdata;
 	pdt_begin_frame();
+	if ( benchPending )
+	{
+		benchPending = 0;
+		membench_run(pd);
+	}
 
 	PDButtons current, pushed;
 	pdt_buttons(&current, &pushed, NULL);
@@ -90,6 +105,9 @@ int eventHandler(PlaydateAPI* playdate, PDSystemEvent event, uint32_t arg)
 		pd->display->setRefreshRate(50);
 		pd->system->setPeripheralsEnabled(kAccelerometer);
 		pdt_init(pd);
+#if TARGET_PLAYDATE
+		membench_stack_room("init");
+#endif
 		pdt_set_command_handler(command, NULL);
 		pd->system->setUpdateCallback(update, NULL);
 	}

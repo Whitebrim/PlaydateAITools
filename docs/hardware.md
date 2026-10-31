@@ -19,10 +19,14 @@ Rev A used for the numbers below.
 
 - FPU: single precision only (`-mfpu=fpv5-sp-d16`): every `double` operation is a software
   routine. Write `1.0f`, use `sinf`/`sqrtf`, compile with `-Wdouble-promotion` (the SDK does).
-- Game binary, heap and stack live in the external RAM. The SDK's device build gives the game's
-  own `malloc` (newlib, via `setup.c`) an 8 MB heap and a 61,800-byte stack
-  (`C_API/buildsupport/playdate.cmake`); `pd->system->realloc` uses the system's heap.
-  The console's `stats` shows `mem total` ~16.4 MB.
+- The game binary, its globals and the heaps live in the external RAM (0x60000000...). The
+  update callback's stack is in the internal DTCM (0x2000xxxx; the `pdt base` line prints where
+  code, stack and heap are), which is much faster but small: the 61,800-byte `STACK_SIZE` of
+  `C_API/buildsupport/playdate.cmake` is not what the game gets. On a Rev A, 8 KB of locals in
+  the update callback were fine and 18 KB froze the whole device (dead console, manual
+  restart). The SDK's device build gives the game's own `malloc` (newlib, via `setup.c`) an
+  8 MB heap; `pd->system->realloc` uses the system's heap. The console's `stats` shows
+  `mem total` ~16.4 MB.
 - Display: 400x240 1-bit Sharp memory LCD, 50 Hz at most (`setRefreshRate(50)`), no backlight.
   The frame buffer is 52 bytes per row (`LCD_ROWSIZE`), 1 = white.
 - Input: d-pad, A, B, crank (absolute angle + change, docked state), 3-axis accelerometer
@@ -49,7 +53,26 @@ From the selftest example of this repository (`examples/selftest`):
 | 40,000 `sinf` calls in a loop | 51 ms | 0.13 ms (~390x) |
 | clear + one line + one ellipse + one line of text | 1.3 ms | 0.01 ms |
 
+Memory and code fetches (`call membench` in the selftest, Rev A, firmware 3.1.2):
+
+| What | Cost |
+|---|---|
+| 32-byte cache line from external RAM (heap, globals): read, sequential or random | ~1.5 us |
+| ... written (sequential) | ~1.5 us |
+| Read within a cached 2 KB block | ~20 ns |
+| Stack (DTCM): a 32-byte line read / written | ~75 ns / ~65 ns |
+| Stack: random read within 8 KB | ~20 ns |
+| Call into code in the I-cache / into code that is not | ~0.1 us / ~1.6 us |
+
+So at 30 fps a frame has room for about 20,000 cache misses, data and code together, and
+nothing else. Sequential access is no cheaper than random: a line is a line.
+
 Lessons from those ports:
+
+- Work that touches more than the 4 KB caches hold is bound by misses, not by instructions:
+  keep hot buffers small or on the update callback's stack, data used together in the same
+  lines, and per-item code paths short (Portal's renderer draws its 3D layer in bands whose
+  colour and depth buffers are stack arrays).
 
 - Code layout matters: with 4 KB of I-cache a change can slow unrelated code. Keep a hot loop and
   what it calls small and together (HoMM2 put its per-node pathfinder code in one section linked

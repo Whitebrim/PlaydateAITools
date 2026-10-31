@@ -20,16 +20,16 @@ def _run(cmd, env, cwd):
         raise SystemExit(f'build failed ({r.returncode})')
 
 
-def build(project, target='sim', release=False, clean=False, defines=(), jobs=None):
+def build(project, target='sim', release=False, clean=False, defines=(), jobs=None, keep_going=False):
     project = Path(project).resolve()
     if not (project / 'CMakeLists.txt').exists():
         raise SystemExit(f'{project}: no CMakeLists.txt')
     targets = ['device', 'sim'] if target == 'all' else [target]
     for t in targets:
-        _build_one(project, t, release, clean, defines, jobs)
+        _build_one(project, t, release, clean, defines, jobs, keep_going)
 
 
-def _build_one(project, target, release, clean, defines, jobs):
+def _build_one(project, target, release, clean, defines, jobs, keep_going=False):
     cmake, ninja = config.cmake_exe(), config.ninja_exe()
     if cmake is None or ninja is None:
         raise SystemExit('CMake and Ninja are needed (Visual Studio Build Tools has both on Windows)')
@@ -58,4 +58,6 @@ def _build_one(project, target, release, clean, defines, jobs):
     build_cmd = [cmake, '--build', folder]
     if jobs:
         build_cmd += ['-j', str(jobs)]
+    if keep_going:
+        build_cmd += ['--', '-k', '0']
     _run(build_cmd, env, project)

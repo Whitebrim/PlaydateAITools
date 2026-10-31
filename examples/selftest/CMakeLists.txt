@@ -19,10 +19,10 @@ set(PRODUCT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/build CACHE STRING "Built PDX direct
 project(${PLAYDATE_GAME_NAME} C ASM)
 
 if (TOOLCHAIN STREQUAL "armgcc")
-	add_executable(${PLAYDATE_GAME_DEVICE} src/main.c)
+	add_executable(${PLAYDATE_GAME_DEVICE} src/main.c src/membench.c)
 	target_include_directories(${PLAYDATE_GAME_DEVICE} PRIVATE ../../runtime)
 else()
-	add_library(${PLAYDATE_GAME_NAME} SHARED src/main.c)
+	add_library(${PLAYDATE_GAME_NAME} SHARED src/main.c src/membench.c)
 	target_include_directories(${PLAYDATE_GAME_NAME} PRIVATE ../../runtime)
 endif()
 

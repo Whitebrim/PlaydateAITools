@@ -65,6 +65,9 @@ void pdt_add_script_line(const char* line);
 void pdt_set_command_handler(int (*handler)(const char* command, void* userdata), void* userdata);
 int pdt_scripted(void);  // 1 while a script is playing
 float pdt_time(void);    // seconds since pdt_init
+// The name of the function or variable at an address ("symbol+0x10"), from the Simulator build's
+// debug information; "" where there is none (on the device: use pdtool trace's ELF tools).
+const char* pdt_symbol(const void* address);
 
 #ifdef __cplusplus
 }
@@ -232,16 +235,109 @@ static void pdt_load_script(void)
 	pdt_log("pdt script %d lines", pdt_line_count);
 }
 
+#if TARGET_SIMULATOR && defined(_WIN32) && !defined(PDTOOLS_NO_CRASH_LOG)
+// The Simulator dies without a word when the game crashes: log the exception and the call stack
+// (with function names and lines from the game's PDB) as "pdt crash" lines first.
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <dbghelp.h>
+#pragma comment(lib, "dbghelp.lib")
+
+static LONG CALLBACK pdt_on_exception(EXCEPTION_POINTERS* info)
+{
+	DWORD code = info->ExceptionRecord->ExceptionCode;
+	if ( code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_STACK_OVERFLOW && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
+	     code != EXCEPTION_INT_DIVIDE_BY_ZERO && code != EXCEPTION_ARRAY_BOUNDS_EXCEEDED && code != EXCEPTION_PRIV_INSTRUCTION )
+		return EXCEPTION_CONTINUE_SEARCH;
+	static int reported;
+	if ( reported++ )
+		return EXCEPTION_CONTINUE_SEARCH;
+	HANDLE process = GetCurrentProcess();
+	SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+	SymInitialize(process, NULL, TRUE);
+	pdt_log("pdt crash 0x%08x at %p (reading/writing %p)", (unsigned int)code, info->ExceptionRecord->ExceptionAddress,
+	        info->ExceptionRecord->NumberParameters > 1 ? (void*)info->ExceptionRecord->ExceptionInformation[1] : NULL);
+	CONTEXT ctx = *info->ContextRecord;
+	STACKFRAME64 frame;
+	memset(&frame, 0, sizeof(frame));
+	frame.AddrPC.Offset = ctx.Rip;
+	frame.AddrPC.Mode = AddrModeFlat;
+	frame.AddrFrame.Offset = ctx.Rbp;
+	frame.AddrFrame.Mode = AddrModeFlat;
+	frame.AddrStack.Offset = ctx.Rsp;
+	frame.AddrStack.Mode = AddrModeFlat;
+	for ( int depth = 0; depth < 24; ++depth )
+	{
+		if ( !StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, GetCurrentThread(), &frame, &ctx, NULL, SymFunctionTableAccess64,
+		                  SymGetModuleBase64, NULL) || frame.AddrPC.Offset == 0 )
+			break;
+		char buffer[sizeof(SYMBOL_INFO) + 256];
+		SYMBOL_INFO* symbol = (SYMBOL_INFO*)buffer;
+		symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+		symbol->MaxNameLen = 255;
+		DWORD64 displacement = 0;
+		IMAGEHLP_LINE64 line;
+		DWORD lineDisplacement = 0;
+		line.SizeOfStruct = sizeof(line);
+		const char* name = SymFromAddr(process, frame.AddrPC.Offset, &displacement, symbol) ? symbol->Name : "?";
+		if ( SymGetLineFromAddr64(process, frame.AddrPC.Offset, &lineDisplacement, &line) )
+			pdt_log("pdt crash   %s (%s:%u)", name, line.FileName, (unsigned int)line.LineNumber);
+		else
+			pdt_log("pdt crash   %s +0x%llx", name, (unsigned long long)displacement);
+	}
+	if ( pdt_logfile != NULL )
+		pdt_pd->file->flush(pdt_logfile);
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+
+const char* pdt_symbol(const void* address)
+{
+#if TARGET_SIMULATOR && defined(_WIN32) && !defined(PDTOOLS_NO_CRASH_LOG)
+	static char out[300];
+	static int ready;
+	HANDLE process = GetCurrentProcess();
+	if ( !ready )
+	{
+		SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+		SymInitialize(process, NULL, TRUE);
+		ready = 1;
+	}
+	char buffer[sizeof(SYMBOL_INFO) + 256];
+	SYMBOL_INFO* symbol = (SYMBOL_INFO*)buffer;
+	symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+	symbol->MaxNameLen = 255;
+	DWORD64 displacement = 0;
+	if ( !SymFromAddr(process, (DWORD64)(uintptr_t)address, &displacement, symbol) )
+		return "";
+	snprintf(out, sizeof(out), "%s+0x%llx", symbol->Name, (unsigned long long)displacement);
+	return out;
+#else
+	(void)address;
+	return "";
+#endif
+}
+
 void pdt_init(PlaydateAPI* pd)
 {
 	pdt_pd = pd;
+#if TARGET_SIMULATOR && defined(_WIN32) && !defined(PDTOOLS_NO_CRASH_LOG)
+	AddVectoredExceptionHandler(1, pdt_on_exception);
+#endif
 	pdt_time();
 	pdt_period_start = pdt_time();
 	pdt_period_min = 1e9f;
 	pd->file->mkdir("pdt");
 	pd->system->setSerialMessageCallback(pdt_on_serial);
 	pdt_log("pdt ready");
-	pdt_log("pdt base 0x%08x", (unsigned int)(uintptr_t)&pdt_init);
+	// where the code, the caller's stack and the system heap are (which memory is fast)
+	{
+		volatile int local = 0;
+		void* block = pd->system->realloc(NULL, 16);
+		pdt_log("pdt base 0x%08x stack 0x%08x heap 0x%08x", (unsigned int)(uintptr_t)&pdt_init,
+			(unsigned int)(uintptr_t)&local, (unsigned int)(uintptr_t)block);
+		pd->system->realloc(block, 0);
+	}
 	pdt_load_script();
 }
 

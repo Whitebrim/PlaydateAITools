@@ -123,13 +123,17 @@ def _md5(p: Path) -> str:
     return h.hexdigest()
 
 
-def copy_changed(source: Path, destination: Path, delete_extra=True):
+# The Simulator's build of the game inside a .pdx: of no use on the device, and often the biggest file.
+SIMULATOR_BINARIES = {'pdex.dll', 'pdex.dylib', 'pdex.so'}
+
+
+def copy_changed(source: Path, destination: Path, delete_extra=True, skip=SIMULATOR_BINARIES):
     """Mirrors a folder (a .pdx) onto the disk, copying only what changed. Returns (copied, unchanged, deleted)."""
     copied = unchanged = deleted = 0
     destination.mkdir(parents=True, exist_ok=True)
     wanted = set()
     for src in source.rglob('*'):
-        if not src.is_file():
+        if not src.is_file() or src.name in skip:
             continue
         rel = src.relative_to(source)
         wanted.add(rel.as_posix().lower())
