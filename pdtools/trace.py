@@ -73,12 +73,26 @@ def analyze(log, elf, segment_filter='all', top=40, base_symbol='pdt_init', line
     counts = collections.defaultdict(collections.Counter)
     tasks = collections.defaultdict(collections.Counter)
     addresses = collections.defaultdict(collections.Counter)
-    trace_re = re.compile(r'~tr: 0x([0-9a-fA-F]+)\s*(\S*)')
+    # The firmware prints its samples in the middle of the game's lines ("pdt ma~tr: 0x...\nrk x"):
+    # take each sample out of the text, leaving a \x00 where it was, so the game's lines (the
+    # "pdt mark" segments) come back whole and every sample keeps its place among them.
+    trace_re = re.compile(r'~tr: 0x([0-9a-fA-F]+)(?:\t(\S+))?\n?')
+    samples = []
+
+    def take(m):
+        samples.append((int(m.group(1), 16), m.group(2) or '(isr)'))
+        return '\x00'
 
     raw = Path(log).read_text(encoding='utf-8', errors='replace').replace('\r', '')
+    raw = trace_re.sub(take, raw)
+    events = []
     for line in raw.split('\n'):
-        m = trace_re.search(line)
-        if not m:
+        text = line.replace('\x00', '')
+        events.extend([None] * line.count('\x00'))
+        events.append(text)
+    taken = iter(samples)
+    for line in events:
+        if line is not None:
             mm = re.search(r'pdt base 0x([0-9a-fA-F]+)', line)
             if mm and base_elf is not None:
                 base = (int(mm.group(1), 16) & ~1) - (base_elf & ~1)
@@ -88,8 +102,8 @@ def analyze(log, elf, segment_filter='all', top=40, base_symbol='pdt_init', line
             if 'pdt done' in line:
                 segment = 'end'
             continue
-        pc = int(m.group(1), 16)
-        tasks[segment][m.group(2) or '(isr)'] += 1
+        pc, task = next(taken)
+        tasks[segment][task] += 1
         off = None
         if pc < text_end:
             off = pc

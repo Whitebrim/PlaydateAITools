@@ -67,6 +67,22 @@ Memory and code fetches (`call membench` in the selftest, Rev A, firmware 3.1.2)
 So at 30 fps a frame has room for about 20,000 cache misses, data and code together, and
 nothing else. Sequential access is no cheaper than random: a line is a line.
 
+From the Portal port (portal64 on a software N64 renderer, 2026-10/11):
+
+| What | Cost |
+|---|---|
+| `pd->graphics->getFrame()` | in the DTCM (0x2000xxxx): writing the frame is cheap |
+| A 64-vertex mesh chunk, vertices transformed and triangles culled (code and data cached) | ~0.7 us a vertex, ~1-2 us a triangle |
+| Writing a 24-byte triangle record to the heap, reading it back later | ~1.8 us, ~1.5 us |
+| A function call that sets up a loop, for a span of 1-2 pixels | ~1 us: draw short spans inline |
+| A game's per-frame logic in ~100 KB of portable C (portal64: physics, player, objects) | 10-25 ms, spread over hundreds of functions: instruction-cache misses, not arithmetic |
+
+- Constants the compiler puts in literal pools are data reads of the code's memory: they go
+  through the D-cache like any other external RAM.
+- A raycast across a level (portal64's turret laser sight: BVH, rooms, dynamic objects) cost
+  ~0.8 ms: twelve per frame were 10 ms.
+- `-Os` was slower than `-O2` for portal64's game code too (+2 ms of 24).
+
 Lessons from those ports:
 
 - Work that touches more than the 4 KB caches hold is bound by misses, not by instructions:
