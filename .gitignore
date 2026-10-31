@@ -1,0 +1,12 @@
+build/
+*.pdx/
+Source/pdex.*
+examples/*/Source/pdex.*
+pdt-out/
+device.log
+__pycache__/
+*.pyc
+.sentry-native/
+.vs/
+.vscode/
+.idea/

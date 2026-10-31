@@ -1,0 +1,19 @@
+# pdtool sim run examples/selftest/build/PdtSelftest.pdx --script examples/selftest/test.txt
+# pdtool device run examples/selftest/build/PdtSelftest.pdx --install --script examples/selftest/test.txt
+wait 10
+shot start
+hold right 20
+crank 90
+press a
+wait 20
+shot moved
+mark idle
+wait 2s
+call load 40
+mark busy
+wait 2s
+call load 0
+accel 0.5 0.5 0
+wait 10
+shot accel
+quit

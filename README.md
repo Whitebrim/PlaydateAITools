@@ -1,0 +1,105 @@
+# PlaydateAITools
+
+Tools for building, testing and profiling [Playdate](https://play.date) games in the Simulator
+and on a USB-connected Playdate — made so that Claude (or a person) can do the whole loop from a
+terminal: build, run a scripted test, read the log and the screenshots, install on the device,
+measure frames per second there, find where the time goes.
+
+- `pdtool` — one command-line tool (Python 3, Windows first; macOS/Linux paths included)
+- `runtime/pdtools.h` — a single-header C helper a game includes: test scripts that play input
+  frame by frame, screenshots, frame-time reports, logs the Simulator otherwise can't give
+- `skills/playdate/SKILL.md` — a Claude Code skill that teaches the workflow and its pitfalls
+- `docs/` — the device's console, the Simulator's quirks, measured hardware costs
+
+## Setup
+
+```
+python -m pip install -r requirements.txt     # pyserial, pillow
+python pdtool.py doctor                       # SDK, CMake/Ninja, MSVC, arm-none-eabi-gcc, device
+python scripts/install_skill.py               # link the skill into ~/.claude/skills/playdate
+```
+
+The SDK is found through `PLAYDATE_SDK_PATH` (default `%USERPROFILE%\Documents\PlaydateSDK`), the
+Arm toolchain through `ARM_TOOLCHAIN` or `%USERPROFILE%\tools\arm-gnu-toolchain-*\bin`, CMake,
+Ninja and MSVC through Visual Studio (Build Tools).
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `pdtool doctor` | checks everything above and the device |
+| `pdtool build [dir] -t sim\|device\|all [--release]` | CMake + Ninja builds into `build/sim`, `build/simrel`, `build/device` |
+| `pdtool sim run X.pdx --script s.txt --out dir` | runs a scripted test in the Simulator; prints the log, saves PNG screenshots and a frame-time table |
+| `pdtool sim kill` / `sim data X.pdx` | stop Simulators / print the game's Data folder |
+| `pdtool device info` | firmware, serial number, battery |
+| `pdtool device install X.pdx [--run]` | copies changed files to `Games/User` through the data disk |
+| `pdtool device run X.pdx [--install] [--script s.txt] [--trace 10] [--pull dir]` | runs the game, captures the console until "pdt done", frame-time table, screenshots back |
+| `pdtool device screen out.png` | the screen now |
+| `pdtool device keys "a down a:800 crank+90 wait"` | presses buttons, turns the crank |
+| `pdtool device cmd "stats"` | any console command (`help` lists them; destructive ones are refused) |
+| `pdtool device push/pull/crashlog/launcher/mount/eject` | Data folder files, crash log, launcher, data disk |
+| `pdtool perf run.log` | frame-time table of a log |
+| `pdtool trace run.log build/device/X.elf` | where the device's time went (firmware PC sampler + ELF) |
+| `pdtool img a.pbm a.png`, `pdtool sheet out.png *.png` | screenshot conversion, contact sheets |
+
+## In the game
+
+```c
+#define PDTOOLS_IMPLEMENTATION   // in one .c file
+#include "pdtools.h"
+
+static int update(void* ud)
+{
+    pdt_begin_frame();
+    PDButtons cur, pushed;
+    pdt_buttons(&cur, &pushed, NULL);        // instead of pd->system->getButtonState
+    float turn = pdt_crank_change();          // pdt_crank_angle(), pdt_crank_docked(), pdt_accelerometer()
+    int s = pdt_section_begin("physics");     // optional timing of parts of the frame
+    /* ... */
+    pdt_section_end(s);
+    /* draw */
+    pdt_end_frame();
+    return 1;
+}
+// kEventInit: pdt_init(pd);  optional pdt_set_command_handler(fn, ud) for `call ...` lines
+```
+
+A test script, one command per line (`#` comments; `N` frames or `Ns` seconds):
+
+```
+wait 30
+press a
+hold right 20
+crank 90            # also crankto A, dock, undock
+accel 0 0.7 0.7     # accelerometer override; "accel off"
+shot menu           # screenshot of this frame
+mark level1         # measured segment -> "pdt perf level1 frames .. fps .. avg p50 p95 max"
+call warp 5         # handed to the game
+quit                # "pdt done"
+```
+
+In the Simulator the script is `Data/<bundleID>/pdt/script.txt`; on the device `pdtool device run
+--script` sends the lines with the console's `msg` as soon as the game prints "pdt ready". The
+same script gives the same frames on both. Device builds also get weak newlib stubs (`_write`,
+`_exit`...) that `snprintf`, `atof` or `abort` need.
+
+`examples/selftest` is a small game that exercises all of it:
+
+```
+python pdtool.py build examples/selftest -t all
+python pdtool.py sim run examples/selftest/build/PdtSelftest.pdx --script examples/selftest/test.txt
+python pdtool.py device run examples/selftest/build/PdtSelftest.pdx --install --script examples/selftest/test.txt --pull shots
+```
+
+## Layout
+
+```
+pdtool.py, pdtool.cmd, pdtool   entry points
+pdtools/        cli, config (paths), device (serial console), disk (data disk), sim, build,
+                images, perf, trace
+runtime/        pdtools.h
+skills/playdate Claude Code skill
+docs/           console.md, simulator.md, hardware.md
+examples/       selftest
+scripts/        install_skill.py
+```

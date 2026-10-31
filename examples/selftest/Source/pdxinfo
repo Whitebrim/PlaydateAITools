@@ -1,0 +1,6 @@
+name=PDT Selftest
+author=PlaydateAITools
+description=Checks pdtool: scripted input, screenshots, frame times
+bundleID=com.playdateaitools.selftest
+version=1.0
+buildNumber=1
