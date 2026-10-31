@@ -695,9 +695,17 @@ void pdt_accelerometer(float* x, float* y, float* z)
 
 int pdt_section_begin(const char* name)
 {
+	// names are string literals: their pointers first (strcmp over every section, every call,
+	// showed in device traces)
 	int i = 0;
-	while ( i < pdt_section_count && strcmp(pdt_sections[i].name, name) != 0 )
+	while ( i < pdt_section_count && pdt_sections[i].name != name )
 		++i;
+	if ( i == pdt_section_count )
+	{
+		i = 0;
+		while ( i < pdt_section_count && strcmp(pdt_sections[i].name, name) != 0 )
+			++i;
+	}
 	if ( i == pdt_section_count )
 	{
 		if ( pdt_section_count == PDT_MAX_SECTIONS )
