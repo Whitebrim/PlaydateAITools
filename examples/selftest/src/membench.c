@@ -1,10 +1,12 @@
 // membench.c -- `call membench`: what memory and code fetches cost on this device.
 //
 // Logs "membench <test> <ns> ns/<unit>" lines: sequential and random reads of the heap (external
-// RAM on the device) and of the update callback's stack, writes, and calls into code that does
-// or does not fit the instruction cache. docs/hardware.md keeps the results.
+// RAM on the device) and of the update callback's stack, writes, calls into code that does or
+// does not fit the instruction cache, and whether a preload of a line overlaps work. docs/hardware.md
+// keeps the results.
 
 #include <stdint.h>
+#include <stdio.h>
 
 #include "pd_api.h"
 #include "pdtools.h"
@@ -80,6 +82,52 @@ static float writeSequential(uint32_t* words, int bytes, int reps)
 			words[i + 3] = (uint32_t)i;
 		}
 	return now() - t0;
+}
+
+// Random lines of `words` (a power of two of them), each read and followed by `work` steps of
+// arithmetic; with `ahead`, the line that many reads on is preloaded (__builtin_prefetch: PLD)
+// before the read, so that its fetch could run during the work.
+static float workLines(const uint32_t* words, uint32_t lines, int steps, int work, int ahead)
+{
+	const uint32_t step = LINE / 4, mask = lines - 1;
+	uint32_t seedRead = 1, seedAhead = 1;
+	for ( int i = 0; i < ahead; ++i )
+		seedAhead = seedAhead * 1664525u + 1013904223u;
+	uint32_t acc = 0;
+	float t0 = now();
+	for ( int s = 0; s < steps; ++s )
+	{
+		if ( ahead )
+		{
+			__builtin_prefetch(&words[((seedAhead >> 10) & mask) * step]);
+			seedAhead = seedAhead * 1664525u + 1013904223u;
+		}
+		acc += words[((seedRead >> 10) & mask) * step];
+		seedRead = seedRead * 1664525u + 1013904223u;
+		for ( int k = 0; k < work; ++k )
+			acc = acc * 69069u + 1u;
+	}
+	float t = now() - t0;
+	sink = acc;
+	return t;
+}
+
+static void preloadBench(const uint32_t* big, int bigBytes, const uint32_t* small, int smallBytes)
+{
+	const int steps = 20000;
+	char name[40];
+	for ( int work = 0; work <= 200; work += 100 )
+	{
+		snprintf(name, sizeof(name), "work %d, cached", work);
+		report(name, workLines(small, (uint32_t)(smallBytes / LINE), steps, work, 0), (float)steps, "step");
+		snprintf(name, sizeof(name), "work %d, miss", work);
+		report(name, workLines(big, (uint32_t)(bigBytes / LINE), steps, work, 0), (float)steps, "step");
+		for ( int ahead = 1; ahead <= 4; ahead *= 2 )
+		{
+			snprintf(name, sizeof(name), "work %d, miss, preload +%d", work, ahead);
+			report(name, workLines(big, (uint32_t)(bigBytes / LINE), steps, work, ahead), (float)steps, "step");
+		}
+	}
 }
 
 #if TARGET_PLAYDATE
@@ -169,6 +217,7 @@ void membench_run(PlaydateAPI* playdate)
 	report("stack write sequential", writeSequential(stack, stackBytes, 128), 128.0f * stackBytes / LINE, "line");
 	makeChase(stack, stackBytes);
 	report("stack read random 8KB", chase(stack, 100000), 100000.0f, "read");
+	preloadBench(big, bigBytes, small, smallBytes);
 #if TARGET_PLAYDATE
 	codeBench();
 #endif

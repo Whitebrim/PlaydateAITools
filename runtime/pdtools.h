@@ -84,7 +84,7 @@ const char* pdt_symbol(const void* address);
 #include <stdlib.h>
 #include <string.h>
 
-#define PDT_MAX_SECTIONS 16
+#define PDT_MAX_SECTIONS 32
 #define PDT_HIST_BINS 400  // frame times in 0.25 ms bins up to 100 ms
 
 static PlaydateAPI* pdt_pd;
@@ -401,10 +401,10 @@ static void pdt_end_segment(void)
 	if ( p50ms < 0 ) p50ms = 100;
 	if ( p95ms < 0 ) p95ms = 100;
 	float avg = pdt_seg_sum / pdt_seg_frames * 1000.0f;
-	char sections[256];
+	char sections[640];
 	int len = 0;
 	sections[0] = 0;
-	for ( int i = 0; i < pdt_section_count && len < 200; ++i )
+	for ( int i = 0; i < pdt_section_count && len < 600; ++i )
 	{
 		char* part = NULL;
 		pdt_pd->system->formatString(&part, " | %s %.2f", pdt_sections[i].name, (double)(pdt_sections[i].segment / pdt_seg_frames * 1000.0f));
@@ -622,10 +622,10 @@ void pdt_end_frame(void)
 
 	if ( pdt_report_period > 0 && now - pdt_period_start >= pdt_report_period && pdt_period_frames > 0 )
 	{
-		char sections[256];
+		char sections[640];
 		int len = 0;
 		sections[0] = 0;
-		for ( int i = 0; i < pdt_section_count && len < 200; ++i )
+		for ( int i = 0; i < pdt_section_count && len < 600; ++i )
 		{
 			char* part = NULL;
 			pdt_pd->system->formatString(&part, " | %s %.2f", pdt_sections[i].name, (double)(pdt_sections[i].period / pdt_period_frames * 1000.0f));

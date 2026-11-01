@@ -63,9 +63,13 @@ Memory and code fetches (`call membench` in the selftest, Rev A, firmware 3.1.2)
 | Stack (DTCM): a 32-byte line read / written | ~75 ns / ~65 ns |
 | Stack: random read within 8 KB | ~20 ns |
 | Call into code in the I-cache / into code that is not | ~0.1 us / ~1.6 us |
+| A random line read, then ~2 us of arithmetic / the same with the line preloaded (`__builtin_prefetch`: PLD) a read ahead | ~2.37 us / ~1.98 us: the preload hides the fetch |
+| ... with no work between the reads, preloaded 1-4 reads ahead | ~1.49 us: no gain, fills do not overlap one another |
 
 So at 30 fps a frame has room for about 20,000 cache misses, data and code together, and
-nothing else. Sequential access is no cheaper than random: a line is a line.
+nothing else. Sequential access is no cheaper than random: a line is a line. A preload pays
+where a loop does ~1.5 us of work per line it reads and the bus is idle meanwhile; where the
+loop's code and data miss anyway it only moves a fill into the way of another one.
 
 From the Portal port (portal64 on a software N64 renderer, 2026-10/11):
 
@@ -82,6 +86,15 @@ From the Portal port (portal64 on a software N64 renderer, 2026-10/11):
 - A raycast across a level (portal64's turret laser sight: BVH, rooms, dynamic objects) cost
   ~0.8 ms: twelve per frame were 10 ms.
 - `-Os` was slower than `-O2` for portal64's game code too (+2 ms of 24).
+- PLD in the 3D layer's rows (each triangle record preloaded while the one before is set up):
+  -1 ms of ~12 in busy frames. In the mesh loops (vertices, triangles read in order): nothing;
+  before records written: slower.
+- The sound engine costs ~3 ms of a 40 ms frame (~8% of the CPU: `fillSampleBuffer` and its
+  interrupts) whenever anything plays. How many sources hardly matters (one clip instead of four:
+  ~1 ms), nor 22 or 44 kHz clips, nor a loop streamed or in memory; a game with no sound playing
+  saves it all.
+- Reading address 0 (the instruction TCM) faults: the firmware's MPU guards it (MemManage, data
+  access violation); a game cannot put code there.
 
 Lessons from those ports:
 
