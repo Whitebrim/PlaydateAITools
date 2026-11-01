@@ -116,6 +116,8 @@ Lessons from those ports:
 - `pd->file->write` of ~2 KB or more from a coroutine's own stack failed ("I/O error", then every
   open "unknown uC-FS error: 1414" until a restart). Write from the update callback's stack.
 - Renaming onto an existing file fails on the device's file system: delete first.
+- Reading a file from the game's .pdx into memory in one `pd->file->read` (Rev A, Portal's
+  visibility sets): 280 KB in 49 ms, 700 KB in ~90 ms (~7 MB/s), from the update callback's stack.
 - Network (OS 2.7+, firmware 3.1.2, HoMM2's measurements): an HTTPS request costs ~3.5 s (TLS each
   time), plain HTTP with keep-alive ~0.2 s; request bodies up to 8 KB and answers up to 16 KB were
   reliable; `pd->network->setEnabled()` called from the update callback froze the game.
