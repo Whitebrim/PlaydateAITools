@@ -61,6 +61,7 @@ void pdt_shot(const char* name);
 void pdt_mark(const char* name);
 int pdt_section_begin(const char* name);  // time a part of the frame; each call reads the clock (~15 us on device)
 void pdt_section_end(int section);
+void pdt_sections_enable(int on);  // sections timed (the default) or not: pdt_section_begin() then returns -1 at once
 void pdt_add_script_line(const char* line);
 void pdt_set_command_handler(int (*handler)(const char* command, void* userdata), void* userdata);
 int pdt_scripted(void);  // 1 while a script is playing
@@ -131,6 +132,7 @@ static struct {
 	float started, period, segment;
 } pdt_sections[PDT_MAX_SECTIONS];
 static int pdt_section_count;
+static int pdt_sections_off;
 
 float pdt_time(void)
 {
@@ -693,8 +695,15 @@ void pdt_accelerometer(float* x, float* y, float* z)
 		pdt_pd->system->getAccelerometer(x, y, z);
 }
 
+void pdt_sections_enable(int on)
+{
+	pdt_sections_off = !on;
+}
+
 int pdt_section_begin(const char* name)
 {
+	if ( pdt_sections_off )
+		return -1;
 	// names are string literals: their pointers first (strcmp over every section, every call,
 	// showed in device traces)
 	int i = 0;
