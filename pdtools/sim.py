@@ -15,7 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import config, images
+from . import config, images, logtext
 
 PDT = 'pdt'
 
@@ -33,13 +33,17 @@ def running_pids():
     return [int(p) for p in out.split()]
 
 
-def kill_all():
+def kill_all(timeout=10.0):
+    """Stops every running Simulator and waits until they are gone (they hold their files until then)."""
     pids = running_pids()
     for pid in pids:
         if config.IS_WIN:
             subprocess.run(['taskkill', '/PID', str(pid), '/F'], capture_output=True)
         else:
             subprocess.run(['kill', str(pid)])
+    deadline = time.time() + timeout
+    while pids and running_pids() and time.time() < deadline:
+        time.sleep(0.2)
     return pids
 
 
@@ -67,21 +71,63 @@ def stop(proc: subprocess.Popen):
             proc.kill()
 
 
-def run(pdx, script=None, seconds=60.0, until=r'^pdt done', out=None, keep_open=False, echo=True, files=()):
+def put_files(data: Path, files):
+    """Copies files into the game's Data folder. Returns [(copy, what it replaced: a path in a temporary folder, or
+    None)] for restore_files()."""
+    placed = []
+    backups = None
+    for f in files:
+        dest = data / Path(f).name
+        saved = None
+        if dest.exists():
+            backups = backups or Path(tempfile.mkdtemp(prefix='pdtool-replaced-'))
+            saved = backups / dest.name
+            shutil.move(str(dest), str(saved))
+        shutil.copyfile(f, dest)
+        placed.append((dest, saved))
+    return placed
+
+
+def restore_files(placed):
+    """Takes the copies of put_files() away and puts back the files they replaced."""
+    for dest, saved in placed:
+        if dest.exists():
+            dest.unlink()
+        if saved is not None:
+            shutil.move(str(saved), str(dest))
+            if not any(saved.parent.iterdir()):
+                saved.parent.rmdir()
+
+
+def run(pdx, script=None, seconds=60.0, until=logtext.SCRIPT_END, out=None, keep_open=False, echo='notable', files=(),
+        others='refuse'):
     """Starts the game in the Simulator (with a test script), waits for `until` in its log or the time
     limit, stops the Simulator, and turns the screenshots into PNGs in `out`.
-    Returns {'matched': bool, 'log': text, 'shots': [png paths]}."""
+    echo: 'all' prints every line of the log, 'notable' those of pdtools.h and the errors, None nothing.
+    files: copied into the game's Data folder for the run; what they replace comes back afterwards.
+    others: what to do about Simulators running already: 'refuse', 'kill' them, or run 'beside' them.
+    Returns {'matched': bool, 'log': text, 'shots': [png paths], 'closed': bool, 'kept': [(copy, original)]}."""
     pdx = Path(pdx).resolve()
+    running = running_pids()
+    if running and others != 'beside':
+        # One that runs the same game shares its Data folder: the script, the log, the saves.
+        if others != 'kill':
+            raise SystemExit(f'a Simulator is running already (pids {running}): close it, pass --kill to stop it first, or '
+                             '--beside to run next to it (on the same game they share the Data folder: script, log, saves)')
+        kill_all()
     data = data_dir(pdx)
     pdt = data / PDT
     pdt.mkdir(parents=True, exist_ok=True)
     for old in list(pdt.glob('shot_*.pbm')) + [pdt / 'log.txt', pdt / 'script.txt']:
-        if old.exists():
-            old.unlink()
+        try:
+            if old.exists():
+                old.unlink()
+        except PermissionError:
+            raise SystemExit(f'{old} is open in another Simulator running this game: the two would share the script '
+                             'and the log. Stop it (--kill) or run another game beside it')
     if script:
         shutil.copyfile(script, pdt / 'script.txt')
-    for f in files:
-        shutil.copyfile(f, data / Path(f).name)
+    placed = put_files(data, files)
 
     pattern = re.compile(until) if until else None
     log_path = pdt / 'log.txt'
@@ -99,7 +145,7 @@ def run(pdx, script=None, seconds=60.0, until=r'^pdt done', out=None, keep_open=
                 cut = new.rfind('\n')
                 if cut >= 0:
                     for line in new[:cut].split('\n'):
-                        if echo:
+                        if echo == 'all' or (echo == 'notable' and logtext.notable(line)):
                             print(line, flush=True)
                         if pattern and pattern.search(line):
                             matched = True
@@ -110,6 +156,7 @@ def run(pdx, script=None, seconds=60.0, until=r'^pdt done', out=None, keep_open=
     finally:
         if not keep_open:
             stop(proc)
+            restore_files(placed)
         script_left = pdt / 'script.txt'
         if script_left.exists():
             script_left.unlink()
@@ -122,4 +169,4 @@ def run(pdx, script=None, seconds=60.0, until=r'^pdt done', out=None, keep_open=
     if log:
         out.mkdir(parents=True, exist_ok=True)
         (out / 'log.txt').write_text(log, encoding='utf-8')
-    return {'matched': matched, 'log': log, 'shots': shots, 'closed': closed}
+    return {'matched': matched, 'log': log, 'shots': shots, 'closed': closed, 'kept': placed if keep_open else []}

@@ -1,8 +1,11 @@
 """Frame-time numbers out of a pdtools.h log ("pdt fps" every second, "pdt perf" per segment)."""
 import re
 
+from . import logtext
+
 FPS_RE = re.compile(r'pdt fps ([\d.]+) frame ([\d.]+)/([\d.]+)/([\d.]+) ms(.*)$')
-PERF_RE = re.compile(r'pdt perf (\S+) frames (\d+) fps ([\d.]+) avg ([\d.]+) p50 ([\d.]+) p95 ([\d.]+) max ([\d.]+) ms(.*)$')
+# A segment's name may have spaces ("mark level 1").
+PERF_RE = re.compile(r'pdt perf (.+?) frames (\d+) fps ([\d.]+) avg ([\d.]+) p50 ([\d.]+) p95 ([\d.]+) max ([\d.]+) ms(.*)$')
 
 
 def _sections(tail):
@@ -21,7 +24,8 @@ def _sections(tail):
 def parse(text):
     """{'fps': [dict per "pdt fps" line], 'segments': [dict per "pdt perf" line]}"""
     fps, segments = [], []
-    for line in text.splitlines():
+    # A log captured with --trace has the PC samples in the middle of these lines.
+    for line in logtext.strip_samples(text).splitlines():
         m = PERF_RE.search(line)
         if m:
             segments.append({'name': m.group(1), 'frames': int(m.group(2)), 'fps': float(m.group(3)), 'avg': float(m.group(4)),

@@ -157,6 +157,46 @@ def copy_changed(source: Path, destination: Path, delete_extra=True, skip=SIMULA
     return copied, unchanged, deleted
 
 
+# What pdtool may delete, move or write on the data disk: what is inside these folders, not the folders themselves
+# (Games/Purchased, System/... and the disk's root stay as they are).
+CHANGEABLE = (('Data',), ('Games', 'User'), ('Screenshots',))
+
+
+def parts_of(path: str, changeable=False) -> list:
+    """The folders and name of a path on the data disk ("Data/com.example.game/save.json"; "" is the root).
+    changeable: the path must be inside one of CHANGEABLE (raises DeviceError otherwise)."""
+    parts = [p for p in path.replace('\\', '/').split('/') if p not in ('', '.')]
+    if any(p == '..' or ':' in p for p in parts) or path.startswith(('/', '\\')):
+        raise device.DeviceError(f'{path}: give a path on the data disk relative to its root, like Data/<bundleID>/file')
+    if changeable:
+        lower = [p.lower() for p in parts]
+        if not any(len(lower) > len(top) and lower[:len(top)] == [t.lower() for t in top] for top in CHANGEABLE):
+            raise device.DeviceError(f'{path}: pdtool changes only what is inside ' +
+                                     ', '.join('/'.join(top) + '/' for top in CHANGEABLE))
+    return parts
+
+
+def listing(folder: Path, recursive=False) -> list:
+    """Lines "size  path" (folders end in '/') of what is in a folder of the data disk."""
+    lines = []
+    for p in sorted(folder.rglob('*') if recursive else folder.iterdir(), key=lambda p: p.as_posix().lower()):
+        rel = p.relative_to(folder).as_posix()
+        lines.append(f'{"":>10}  {rel}/' if p.is_dir() else f'{p.stat().st_size:>10}  {rel}')
+    return lines
+
+
+def remove(target: Path, recursive=False) -> int:
+    """Deletes a file, or a folder with what is in it when recursive. Returns the number of files deleted."""
+    if target.is_dir():
+        if not recursive:
+            raise device.DeviceError(f'{target} is a folder: pass -r to delete it with what is in it')
+        count = sum(1 for p in target.rglob('*') if p.is_file())
+        shutil.rmtree(target)
+        return count
+    target.unlink()
+    return 1
+
+
 class DataDisk:
     """`with DataDisk() as root:` mounts the data disk, ejects it afterwards (even on errors)."""
 

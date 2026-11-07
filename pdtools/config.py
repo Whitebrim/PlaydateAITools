@@ -117,26 +117,37 @@ def ninja_exe():
 
 
 def msvc_env() -> dict:
-    """The environment vcvars64.bat sets up (cached per Visual Studio folder: it takes seconds)."""
+    """The environment vcvars64.bat sets up (cached per Visual Studio folder and compiler version: it takes
+    seconds; an update of Visual Studio moves the compiler to a folder of its new version). VSLANG=1033 asks for
+    the compiler's English messages: Visual Studio has them when its English language pack is installed."""
     vs = vs_install()
     if vs is None:
         raise SystemExit('Visual Studio Build Tools not found (needed for Simulator builds on Windows)')
+    try:
+        tools = (vs / 'VC' / 'Auxiliary' / 'Build' / 'Microsoft.VCToolsVersion.default.txt').read_text().strip()
+    except OSError:
+        tools = '?'
+    key = f'{vs}|{tools}'
     cache = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'pdtools' / 'msvc_env.json'
+    env = None
     try:
         data = json.loads(cache.read_text())
-        if data.get('vs') == str(vs):
-            return data['env']
+        if data.get('vs') == key:
+            env = data['env']
     except (OSError, ValueError, KeyError):
         pass
-    vcvars = vs / 'VC' / 'Auxiliary' / 'Build' / 'vcvars64.bat'
-    out = subprocess.run(f'cmd /s /c ""{vcvars}" >nul && set"', capture_output=True, text=True, shell=True).stdout
-    env = {}
-    for line in out.splitlines():
-        if '=' in line:
-            key, value = line.split('=', 1)
-            env[key] = value
-    if 'INCLUDE' not in env:
-        raise SystemExit(f'{vcvars} did not set up the compiler')
-    cache.parent.mkdir(parents=True, exist_ok=True)
-    cache.write_text(json.dumps({'vs': str(vs), 'env': env}))
+    if env is None:
+        vcvars = vs / 'VC' / 'Auxiliary' / 'Build' / 'vcvars64.bat'
+        out = subprocess.run(f'cmd /s /c ""{vcvars}" >nul && set"', capture_output=True, text=True, shell=True).stdout
+        env = {}
+        for line in out.splitlines():
+            if '=' in line:
+                name, value = line.split('=', 1)
+                env[name] = value
+        if 'INCLUDE' not in env:
+            raise SystemExit(f'{vcvars} did not set up the compiler')
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps({'vs': key, 'env': env}))
+    env = dict(env)
+    env['VSLANG'] = '1033'
     return env

@@ -1,10 +1,13 @@
 """Where the device's time went, from the console's PC sampler.
 
 `trace N` makes the firmware print the instruction under way every N ms ("~tr: 0x<pc>\t<task>",
-gameTask = the game); `pdtool device log --trace 10` captures it together with the game's log.
-The game's instructions are mapped to the functions of its ELF (pdtools.h logs
-"pdt base 0x..." = the address of pdt_init in memory, which gives the load offset), the
-firmware's to the SDK's bin/symbols.db. Segments follow the game's "pdt mark NAME" lines.
+gameTask = the game); `pdtool device run --trace 10` captures it together with the game's log.
+The task's name comes only when it changes: a sample without one is the previous one's task.
+The game's instructions come at their addresses in the ELF, not where the game was loaded (the
+selftest's sinf came as 0xf914 with the game at 0x60000000, pdt_init at 0x60001691): a PC under
+the ELF's size is the game's; one where it was loaded (pdtools.h logs "pdt base 0x...", the address
+of pdt_init) would count too. The firmware's are looked up in the SDK's bin/symbols.db (none of
+them is under 64 KB). Segments follow the game's "pdt mark NAME" lines.
 
 Use "trace 10" (once "trace 5" crashed the firmware on a HoMM2 test).
 """
@@ -15,7 +18,10 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
-from . import config
+from . import config, logtext
+
+# Where the firmware's code is when symbols.db does not name it: the Rev A's internal flash, the Rev B's RAM.
+FIRMWARE_RANGES = ((0x08000000, 0x08200000, 'flash'), (0x24000000, 0x24100000, 'ram'))
 
 
 def elf_functions(elf):
@@ -54,11 +60,68 @@ class Firmware:
             self.tables.append(([r[0] for r in rows], rows))
 
     def name(self, addr):
+        """The firmware function at addr ("fw:name"), or None where symbols.db has none."""
         for lows, rows in self.tables:
             i = bisect.bisect_right(lows, addr) - 1
             if i >= 0 and addr < rows[i][0] + rows[i][1]:
                 return 'fw:' + rows[i][2]
-        return 'fw:?%06x' % (addr >> 8 << 8)
+        return None
+
+
+def parse_log(text):
+    """The samples of a log in their order among the game's lines: [(segment, pc, task)], and the address of the
+    base symbol in memory from the "pdt base" line (None without one)."""
+    # The firmware prints its samples in the middle of the game's lines ("pdt ma~tr: 0x...\nrk x"):
+    # take each sample out of the text, leaving a \x00 where it was, so the game's lines (the
+    # "pdt mark" segments) come back whole and every sample keeps its place among them.
+    samples = []
+    task = ['?']  # the firmware names the task only when it changes
+
+    def take(m):
+        if m.group(2):
+            task[0] = m.group(2)
+        samples.append((int(m.group(1), 16), task[0]))
+        return '\x00'
+
+    raw = logtext.SAMPLE_RE.sub(take, text.replace('\r', ''))
+    events = []
+    for line in raw.split('\n'):
+        events.extend([None] * line.count('\x00'))
+        events.append(line.replace('\x00', ''))
+    base_address = None
+    segment = 'start'
+    taken = iter(samples)
+    out = []
+    for line in events:
+        if line is not None:
+            mm = re.search(r'pdt base 0x([0-9a-fA-F]+)', line)
+            if mm:
+                base_address = int(mm.group(1), 16)
+            mm = re.search(r'pdt mark (.+)$', line)
+            if mm:
+                segment = mm.group(1).strip()
+            if 'pdt done' in line:
+                segment = 'end'
+            continue
+        pc, task = next(taken)
+        out.append((segment, pc, task))
+    return out, base_address
+
+
+def place_of(pc, base, text_end, firmware=None):
+    """('game', offset in the ELF), ('fw', name) or ('other', name) for a sampled PC: the game's come at their
+    address in the ELF (under its size), or where it was loaded (base) if ever."""
+    if pc < text_end:
+        return 'game', pc
+    if base is not None and base <= pc < base + text_end:
+        return 'game', pc - base
+    name = firmware.name(pc) if firmware is not None else None
+    if name:
+        return 'fw', name
+    for low, high, what in FIRMWARE_RANGES:
+        if low <= pc < high:
+            return 'fw', 'fw:%s?%06x' % (what, pc >> 8 << 8)
+    return 'other', 'other:%x' % (pc >> 16 << 16)
 
 
 def analyze(log, elf, segment_filter='all', top=40, base_symbol='pdt_init', lines_of=None):
@@ -68,58 +131,27 @@ def analyze(log, elf, segment_filter='all', top=40, base_symbol='pdt_init', line
     base_elf = symbol_address(elf, base_symbol)
     firmware = Firmware()
 
-    base = None
-    segment = 'start'
+    samples, base_address = parse_log(Path(log).read_text(encoding='utf-8', errors='replace'))
+    base = (base_address & ~1) - (base_elf & ~1) if base_address is not None and base_elf is not None else None
     counts = collections.defaultdict(collections.Counter)
     tasks = collections.defaultdict(collections.Counter)
     addresses = collections.defaultdict(collections.Counter)
-    # The firmware prints its samples in the middle of the game's lines ("pdt ma~tr: 0x...\nrk x"):
-    # take each sample out of the text, leaving a \x00 where it was, so the game's lines (the
-    # "pdt mark" segments) come back whole and every sample keeps its place among them.
-    trace_re = re.compile(r'~tr: 0x([0-9a-fA-F]+)(?:\t(\S+))?\n?')
-    samples = []
-
-    def take(m):
-        samples.append((int(m.group(1), 16), m.group(2) or '(isr)'))
-        return '\x00'
-
-    raw = Path(log).read_text(encoding='utf-8', errors='replace').replace('\r', '')
-    raw = trace_re.sub(take, raw)
-    events = []
-    for line in raw.split('\n'):
-        text = line.replace('\x00', '')
-        events.extend([None] * line.count('\x00'))
-        events.append(text)
-    taken = iter(samples)
-    for line in events:
-        if line is not None:
-            mm = re.search(r'pdt base 0x([0-9a-fA-F]+)', line)
-            if mm and base_elf is not None:
-                base = (int(mm.group(1), 16) & ~1) - (base_elf & ~1)
-            mm = re.search(r'pdt mark (.+)$', line)
-            if mm:
-                segment = mm.group(1).strip()
-            if 'pdt done' in line:
-                segment = 'end'
-            continue
-        pc, task = next(taken)
+    for segment, pc, task in samples:
         tasks[segment][task] += 1
-        off = None
-        if pc < text_end:
-            off = pc
-        elif base is not None and base <= pc < base + text_end:
-            off = pc - base
-        if off is not None:
-            i = bisect.bisect_right(starts, off) - 1
-            name = funcs[i][2] if i >= 0 and off < funcs[i][0] + max(funcs[i][1], 2) else 'game:?%x' % off
+        kind, where = place_of(pc, base, text_end, firmware)
+        if kind == 'game':
+            i = bisect.bisect_right(starts, where) - 1
+            name = funcs[i][2] if i >= 0 and where < funcs[i][0] + max(funcs[i][1], 2) else 'game:?%x' % where
             counts[segment][name] += 1
-            addresses[segment][(name, off)] += 1
-        elif 0x08000000 <= pc < 0x08200000:
-            counts[segment][firmware.name(pc)] += 1
+            addresses[segment][(name, where)] += 1
         else:
-            counts[segment]['other:%x' % (pc >> 16 << 16)] += 1
+            counts[segment][where] += 1
 
-    report = [f'load offset 0x{base or 0:x} ({base_symbol} {"found" if base_elf is not None else "NOT in the ELF"})']
+    if base is not None:
+        report = [f'load offset 0x{base:x} ({base_symbol} found)']
+    else:
+        why = f'{base_symbol} is not in the ELF' if base_elf is None else 'no "pdt base" line in the log'
+        report = [f'load offset unknown ({why}): the game\'s samples come at their ELF addresses anyway']
     for seg, counter in counts.items():
         if segment_filter != 'all' and segment_filter.lower() not in seg.lower():
             continue

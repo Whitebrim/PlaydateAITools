@@ -4,6 +4,7 @@ Everything the console offers is in `pdtool device cmd help`. Commands this modu
 uses: echo off, version, screen, btn, changecrank, accel, run, trace/stoptrace, msg,
 datadisk (see disk.py).
 """
+import codecs
 import re
 import time
 
@@ -13,12 +14,34 @@ try:
 except ImportError:  # pragma: no cover
     raise SystemExit('pyserial is missing: python -m pip install pyserial')
 
+from . import logtext
+
 VID, PID = 0x1331, 0x5740
 
-# Console commands that erase, reflash or reboot into recovery: never sent unless asked for by name.
-DANGEROUS = {'bootdisk', 'factoryreset', 'formatdata', 'fwup', 'espfile', 'espflash', 'espreset', 'espbaud', 'espoff', 'esp'}
+# Console commands that erase, reflash, reboot into recovery or change the device's state for good (its clock,
+# hibernation): never sent unless asked for by name. Every command of the Wi-Fi chip (esp...) counts.
+DANGEROUS = {'bootdisk', 'factoryreset', 'formatdata', 'fwup', 'settime', 'hibernate'}
+
+
+def is_dangerous(word: str) -> bool:
+    word = word.lower()
+    return word in DANGEROUS or word.startswith('esp')
+
 
 SCREEN_BYTES = 400 * 240 // 8
+SCREEN_MARKER = b'~screen:'
+
+
+def screen_data(buf: bytes):
+    """The frame buffer in an answer to `screen` once all of it has come: the firmware sends "~screen:", one
+    newline, then the 12,000 bytes (whatever values the first ones have). None while some are missing."""
+    i = buf.find(SCREEN_MARKER)
+    if i < 0:
+        return None
+    start = i + len(SCREEN_MARKER) + 1
+    if len(buf) - start < SCREEN_BYTES:
+        return None
+    return bytes(buf[start:start + SCREEN_BYTES])
 
 
 class DeviceError(Exception):
@@ -82,9 +105,9 @@ class Console:
 
     def send(self, line: str):
         words = line.strip().split()
-        if words and words[0].lower() in DANGEROUS and not self.allow_dangerous:
-            raise DeviceError(f'refusing to send "{words[0]}" (it erases, reflashes or reboots into recovery); '
-                              'pass --dangerous if that is really wanted')
+        if words and is_dangerous(words[0]) and not self.allow_dangerous:
+            raise DeviceError(f'refusing to send "{words[0]}" (it erases, reflashes, reboots into recovery or changes the '
+                              'device for good); pass --dangerous if that is really wanted')
         self.s.write((line.rstrip('\r\n') + '\n').encode('utf-8'))
 
     def read_for(self, seconds: float) -> bytes:
@@ -104,18 +127,11 @@ class Console:
         self.send('screen')
         buf = bytearray()
         deadline = time.time() + timeout
-        start = -1
         while time.time() < deadline:
             buf += self.s.read(65536)
-            if start < 0:
-                i = buf.find(b'~screen:')
-                if i >= 0:
-                    start = i + len(b'~screen:')
-            if start >= 0:
-                while start < len(buf) and buf[start] in (10, 13):
-                    start += 1
-                if len(buf) - start >= SCREEN_BYTES:
-                    return bytes(buf[start:start + SCREEN_BYTES])
+            data = screen_data(buf)
+            if data is not None:
+                return data
         raise DeviceError(f'no screen data ({len(buf)} bytes)')
 
     def press(self, spec: str, delay_ms: int = 250) -> str:
@@ -153,11 +169,14 @@ class Console:
             out.append(self.s.read(65536).decode('utf-8', 'replace'))
         return ''.join(out)
 
-    def capture(self, log_path, run_path=None, trace_ms=0, until=None, timeout=60.0, echo=True, on_line=None):
+    def capture(self, log_path, run_path=None, trace_ms=0, until=None, timeout=60.0, echo='notable', on_line=None):
         """Writes everything the console prints to log_path while a game runs.
+        echo: 'all' prints every line, 'notable' those of pdtools.h and the errors (logtext.notable()), None nothing.
         Returns 'matched' when a line matched `until`, 'timeout' otherwise."""
         pattern = re.compile(until) if until else None
         result = 'timeout'
+        # A UTF-8 letter may come in two reads.
+        decoder = codecs.getincrementaldecoder('utf-8')('replace')
         with open(log_path, 'w', encoding='utf-8', newline='') as log:
             if trace_ms:
                 self.send(f'trace {int(trace_ms)}')
@@ -170,14 +189,17 @@ class Console:
                     data = self.s.read(65536)
                     if not data:
                         continue
-                    text = data.decode('utf-8', 'replace')
+                    text = decoder.decode(data)
                     log.write(text)
                     log.flush()
-                    pending += text
+                    # The PC sampler's lines come in the middle of the game's ("pdt rea~tr: 0x...\ndy"): the lines
+                    # are read without them ("pdt ready" and "pdt done" must be whole); the log keeps them for
+                    # pdtool trace. A sample not yet complete waits in `pending`.
+                    pending = logtext.strip_samples(pending + text, complete_only=True)
                     *lines, pending = pending.split('\n')
                     for line in lines:
                         line = line.rstrip('\r')
-                        if echo and line.strip() and not line.startswith('~tr:'):
+                        if line.strip() and (echo == 'all' or (echo == 'notable' and logtext.notable(line))):
                             print(line, flush=True)
                         if on_line:
                             on_line(line)
@@ -188,7 +210,8 @@ class Console:
             finally:
                 if trace_ms:
                     self.send('stoptrace')
-                    log.write(self.read_for(0.5).decode('utf-8', 'replace'))
+                    log.write(decoder.decode(self.read_for(0.5)))
+                log.write(decoder.decode(b'', final=True))
         return result
 
 
