@@ -6,6 +6,7 @@ pdt-out/
 device.log
 __pycache__/
 *.pyc
+*.egg-info/
 .sentry-native/
 .vs/
 .vscode/

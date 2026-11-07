@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "playdate-ai-tools"
+version = "0.1.0"
+description = "pdtool: build, run, test and profile Playdate games in the Simulator and on a USB-connected Playdate"
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = ["pyserial>=3.5", "pillow>=9"]
+
+[project.scripts]
+pdtool = "pdtools.cli:main"
+
+[tool.setuptools]
+packages = ["pdtools"]
