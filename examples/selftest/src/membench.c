@@ -13,6 +13,13 @@
 
 #define LINE 32  // Cortex-M7 cache line
 
+// PLD on the device; MSVC (the Simulator on Windows) has no __builtin_prefetch.
+#if defined(__GNUC__) || defined(__clang__)
+#define PRELOAD(address) __builtin_prefetch(address)
+#else
+#define PRELOAD(address) ((void)(address))
+#endif
+
 static PlaydateAPI* pd;
 static volatile uint32_t sink;
 
@@ -99,7 +106,7 @@ static float workLines(const uint32_t* words, uint32_t lines, int steps, int wor
 	{
 		if ( ahead )
 		{
-			__builtin_prefetch(&words[((seedAhead >> 10) & mask) * step]);
+			PRELOAD(&words[((seedAhead >> 10) & mask) * step]);
 			seedAhead = seedAhead * 1664525u + 1013904223u;
 		}
 		acc += words[((seedRead >> 10) & mask) * step];

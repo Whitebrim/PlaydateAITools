@@ -13,6 +13,12 @@ call load 40
 mark busy
 wait 2s
 call load 0
+# the game resets the elapsed-time clock every frame: this segment's frame times must match idle's
+call resetclock 1
+mark resetclock
+wait 2s
+call resetclock 0
+mark accel
 accel 0.5 0.5 0
 wait 10
 shot accel

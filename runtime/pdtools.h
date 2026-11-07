@@ -16,8 +16,16 @@
 //   * frame times are reported once a second ("pdt fps") and per marked segment ("pdt perf").
 //   * `shot NAME` saves the screen as Data/<bundleID>/pdt/shot_NAME.pbm.
 //
+// On the device call pdt_begin_frame() and pdt_end_frame() on the update callback's own stack, not
+// a coroutine's: a shot writes 12 KB, and file writes of 2 KB or more from another stack failed
+// there ("I/O error"). A game that resets the elapsed-time clock itself (resetElapsedTime) keeps
+// its frame times: pdt_end_frame() checks them against the millisecond clock.
+//
 // Script lines ('#' starts a comment; N frames, or seconds with an 's': "wait 2s"):
 //   wait N              do nothing for N frames
+//   waitfor [N] TEXT    wait until a line with TEXT is logged (pdt_log) -- the game says it is ready
+//                       (a map generated, a screen shown) instead of a guessed wait; with N (frames,
+//                       or seconds "30s") the script fails if it has not come by then
 //   press B [B...]      buttons down this frame, up the next (a b up down left right)
 //   hold B N            button down for N frames
 //   down B / up B       button down / up until told otherwise
@@ -33,7 +41,8 @@
 //
 // Log lines: "pdt ready", "pdt base 0x...", "pdt fps F frame AVG/MIN/MAX ms | section MS ...",
 // "pdt mark NAME", "pdt perf NAME frames N fps F avg A p50 P p95 Q max M ms | section MS ...",
-// "pdt shot NAME", "pdt done", "pdt error ...".
+// "pdt shot NAME", "pdt done", "pdt failed REASON" (the script stopped: pdtool fails the run),
+// "pdt error ...".
 
 #ifndef PDTOOLS_H
 #define PDTOOLS_H
@@ -59,11 +68,16 @@ void pdt_log_to_file(int enable);      // default: on in the Simulator, off on t
 void pdt_report_every(float seconds);  // "pdt fps" lines; 0 turns them off (default 1 s)
 void pdt_shot(const char* name);
 void pdt_mark(const char* name);
-int pdt_section_begin(const char* name);  // time a part of the frame; each call reads the clock (~15 us on device)
+// Time a part of the frame; each call reads the clock (~15 us on device). name: a string literal (its
+// pointer is kept).
+int pdt_section_begin(const char* name);
 void pdt_section_end(int section);
 void pdt_sections_enable(int on);  // sections timed (the default) or not: pdt_section_begin() then returns -1 at once
 void pdt_add_script_line(const char* line);
 void pdt_set_command_handler(int (*handler)(const char* command, void* userdata), void* userdata);
+// The test failed (a check of the game's own, a `call` that found the game in the wrong state): logs
+// "pdt failed REASON" and stops the script, and pdtool fails the run.
+void pdt_fail(const char* reason);
 int pdt_scripted(void);  // 1 while a script is playing
 float pdt_time(void);    // seconds since pdt_init
 // The name of the function or variable at an address ("symbol+0x10"), from the Simulator build's
@@ -105,6 +119,10 @@ static float pdt_wait_until;
 static int pdt_script_on, pdt_quit, pdt_yield;
 static int (*pdt_handler)(const char*, void*);
 static void* pdt_handler_ud;
+// `waitfor`: the text of the line awaited ("" when none) and the time limit (frames, or a time)
+static char pdt_waitfor[128];
+static int pdt_waitfor_frames;
+static float pdt_waitfor_until;
 
 // input this frame
 static PDButtons pdt_real_cur, pdt_real_pushed, pdt_real_released;
@@ -118,7 +136,8 @@ static int pdt_accel_override;
 static float pdt_accel_xyz[3];
 
 // timing
-static float pdt_last_time, pdt_time_base;
+static float pdt_last_elapsed, pdt_time_base;  // getElapsedTime() at the last pdt_time(); what it lost to resets
+static unsigned int pdt_last_end_ms;
 static float pdt_period_start, pdt_period_sum, pdt_period_min, pdt_period_max;
 static int pdt_period_frames;
 static char pdt_segment[64];
@@ -137,11 +156,12 @@ static int pdt_sections_off;
 float pdt_time(void)
 {
 	float t = pdt_pd->system->getElapsedTime();
-	// Someone else reset the clock: keep counting from where it was.
-	if ( t < pdt_last_time - pdt_time_base )
-		pdt_time_base = pdt_last_time;
-	pdt_last_time = pdt_time_base + t;
-	return pdt_last_time;
+	// Someone else reset the clock: keep counting from where it was. The clock's own readings are
+	// compared: a sum's rounding (base + t - base) made two calls a microsecond apart look like a reset.
+	if ( t < pdt_last_elapsed )
+		pdt_time_base += pdt_last_elapsed;
+	pdt_last_elapsed = t;
+	return pdt_time_base + t;
 }
 
 static void pdt_write_line(const char* text)
@@ -161,6 +181,9 @@ static void pdt_write_line(const char* text)
 			pdt_pd->file->flush(pdt_logfile);
 		}
 	}
+	// `waitfor`: the line awaited has come.
+	if ( pdt_waitfor[0] && strstr(text, pdt_waitfor) != NULL )
+		pdt_waitfor[0] = 0;
 }
 
 void pdt_log(const char* fmt, ...)
@@ -187,8 +210,30 @@ void pdt_set_command_handler(int (*handler)(const char*, void*), void* userdata)
 	pdt_handler_ud = userdata;
 }
 
+// The script failed: it ends without "pdt done", and what is left of it is dropped -- on the device
+// the lines still coming over `msg` too.
+static int pdt_script_failed;
+
+static void pdt_stop_script(void)
+{
+	pdt_waitfor[0] = 0;
+	pdt_wait_frames = 0;
+	pdt_wait_until = 0;
+	pdt_line_next = pdt_line_count;
+	pdt_script_on = 0;
+	pdt_script_failed = 1;
+}
+
+void pdt_fail(const char* reason)
+{
+	pdt_log("pdt failed %s", reason != NULL ? reason : "");
+	pdt_stop_script();
+}
+
 void pdt_add_script_line(const char* line)
 {
+	if ( pdt_script_failed )
+		return;
 	if ( pdt_line_count == pdt_line_cap )
 	{
 		pdt_line_cap = pdt_line_cap ? pdt_line_cap * 2 : 64;
@@ -240,25 +285,52 @@ static void pdt_load_script(void)
 #if TARGET_SIMULATOR && defined(_WIN32) && !defined(PDTOOLS_NO_CRASH_LOG)
 // The Simulator dies without a word when the game crashes: log the exception and the call stack
 // (with function names and lines from the game's PDB) as "pdt crash" lines first.
+//
+// The vectored handler sees every exception first, also those the Simulator, a driver or the system
+// raise and handle themselves: it reports one only when the game's code is on its call stack. The
+// rest of the crashes (in the Simulator's code, the game nowhere on the stack) come to the unhandled
+// exception filter, which passes them on to the one there before. Both go when the game's DLL is
+// unloaded (atexit): an exception after that would otherwise jump into code that is gone.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <dbghelp.h>
 #pragma comment(lib, "dbghelp.lib")
 
-static LONG CALLBACK pdt_on_exception(EXCEPTION_POINTERS* info)
+#define PDT_CRASH_FRAMES 24
+
+static int pdt_crash_reported;
+static PVOID pdt_vectored_handler;
+static LPTOP_LEVEL_EXCEPTION_FILTER pdt_previous_filter;
+
+static HANDLE pdt_symbols(void)
+{
+	static int ready;
+	HANDLE process = GetCurrentProcess();
+	if ( !ready )
+	{
+		SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+		SymInitialize(process, NULL, TRUE);
+		ready = 1;
+	}
+	return process;
+}
+
+// Logs the exception and its call stack; with gameOnly, only when the game's module is on the stack.
+static void pdt_report_crash(EXCEPTION_POINTERS* info, int gameOnly)
 {
 	DWORD code = info->ExceptionRecord->ExceptionCode;
+	if ( pdt_crash_reported )
+		return;
 	if ( code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_STACK_OVERFLOW && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
 	     code != EXCEPTION_INT_DIVIDE_BY_ZERO && code != EXCEPTION_ARRAY_BOUNDS_EXCEEDED && code != EXCEPTION_PRIV_INSTRUCTION )
-		return EXCEPTION_CONTINUE_SEARCH;
-	static int reported;
-	if ( reported++ )
-		return EXCEPTION_CONTINUE_SEARCH;
-	HANDLE process = GetCurrentProcess();
-	SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
-	SymInitialize(process, NULL, TRUE);
-	pdt_log("pdt crash 0x%08x at %p (reading/writing %p)", (unsigned int)code, info->ExceptionRecord->ExceptionAddress,
-	        info->ExceptionRecord->NumberParameters > 1 ? (void*)info->ExceptionRecord->ExceptionInformation[1] : NULL);
+		return;
+	HANDLE process = pdt_symbols();
+	HMODULE game = NULL;
+	GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)(void*)&pdt_report_crash,
+	                   &game);
+
+	DWORD64 pcs[PDT_CRASH_FRAMES];
+	int depth = 0, inGame = 0;
 	CONTEXT ctx = *info->ContextRecord;
 	STACKFRAME64 frame;
 	memset(&frame, 0, sizeof(frame));
@@ -268,11 +340,23 @@ static LONG CALLBACK pdt_on_exception(EXCEPTION_POINTERS* info)
 	frame.AddrFrame.Mode = AddrModeFlat;
 	frame.AddrStack.Offset = ctx.Rsp;
 	frame.AddrStack.Mode = AddrModeFlat;
-	for ( int depth = 0; depth < 24; ++depth )
+	while ( depth < PDT_CRASH_FRAMES )
 	{
 		if ( !StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, GetCurrentThread(), &frame, &ctx, NULL, SymFunctionTableAccess64,
 		                  SymGetModuleBase64, NULL) || frame.AddrPC.Offset == 0 )
 			break;
+		pcs[depth++] = frame.AddrPC.Offset;
+		if ( game != NULL && SymGetModuleBase64(process, frame.AddrPC.Offset) == (DWORD64)(uintptr_t)game )
+			inGame = 1;
+	}
+	if ( gameOnly && !inGame )
+		return;
+
+	pdt_crash_reported = 1;
+	pdt_log("pdt crash 0x%08x at %p (reading/writing %p)", (unsigned int)code, info->ExceptionRecord->ExceptionAddress,
+	        info->ExceptionRecord->NumberParameters > 1 ? (void*)info->ExceptionRecord->ExceptionInformation[1] : NULL);
+	for ( int i = 0; i < depth; ++i )
+	{
 		char buffer[sizeof(SYMBOL_INFO) + 256];
 		SYMBOL_INFO* symbol = (SYMBOL_INFO*)buffer;
 		symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
@@ -281,15 +365,46 @@ static LONG CALLBACK pdt_on_exception(EXCEPTION_POINTERS* info)
 		IMAGEHLP_LINE64 line;
 		DWORD lineDisplacement = 0;
 		line.SizeOfStruct = sizeof(line);
-		const char* name = SymFromAddr(process, frame.AddrPC.Offset, &displacement, symbol) ? symbol->Name : "?";
-		if ( SymGetLineFromAddr64(process, frame.AddrPC.Offset, &lineDisplacement, &line) )
+		const char* name = SymFromAddr(process, pcs[i], &displacement, symbol) ? symbol->Name : "?";
+		if ( SymGetLineFromAddr64(process, pcs[i], &lineDisplacement, &line) )
 			pdt_log("pdt crash   %s (%s:%u)", name, line.FileName, (unsigned int)line.LineNumber);
 		else
 			pdt_log("pdt crash   %s +0x%llx", name, (unsigned long long)displacement);
 	}
 	if ( pdt_logfile != NULL )
 		pdt_pd->file->flush(pdt_logfile);
+}
+
+static LONG CALLBACK pdt_on_exception(EXCEPTION_POINTERS* info)
+{
+	pdt_report_crash(info, 1);
 	return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static LONG WINAPI pdt_on_unhandled(EXCEPTION_POINTERS* info)
+{
+	pdt_report_crash(info, 0);
+	return pdt_previous_filter != NULL ? pdt_previous_filter(info) : EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void pdt_unhook_crashes(void)
+{
+	if ( pdt_vectored_handler != NULL )
+		RemoveVectoredExceptionHandler(pdt_vectored_handler);
+	pdt_vectored_handler = NULL;
+	// The filter before ours comes back, unless another one came after ours.
+	LPTOP_LEVEL_EXCEPTION_FILTER current = SetUnhandledExceptionFilter(pdt_previous_filter);
+	if ( current != pdt_on_unhandled )
+		SetUnhandledExceptionFilter(current);
+}
+
+static void pdt_hook_crashes(void)
+{
+	if ( pdt_vectored_handler != NULL )
+		return;
+	pdt_vectored_handler = AddVectoredExceptionHandler(1, pdt_on_exception);
+	pdt_previous_filter = SetUnhandledExceptionFilter(pdt_on_unhandled);
+	atexit(pdt_unhook_crashes);
 }
 #endif
 
@@ -297,14 +412,7 @@ const char* pdt_symbol(const void* address)
 {
 #if TARGET_SIMULATOR && defined(_WIN32) && !defined(PDTOOLS_NO_CRASH_LOG)
 	static char out[300];
-	static int ready;
-	HANDLE process = GetCurrentProcess();
-	if ( !ready )
-	{
-		SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
-		SymInitialize(process, NULL, TRUE);
-		ready = 1;
-	}
+	HANDLE process = pdt_symbols();
 	char buffer[sizeof(SYMBOL_INFO) + 256];
 	SYMBOL_INFO* symbol = (SYMBOL_INFO*)buffer;
 	symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
@@ -324,7 +432,7 @@ void pdt_init(PlaydateAPI* pd)
 {
 	pdt_pd = pd;
 #if TARGET_SIMULATOR && defined(_WIN32) && !defined(PDTOOLS_NO_CRASH_LOG)
-	AddVectoredExceptionHandler(1, pdt_on_exception);
+	pdt_hook_crashes();
 #endif
 	pdt_time();
 	pdt_period_start = pdt_time();
@@ -477,6 +585,32 @@ static void pdt_run_line(char* line)
 	char* arg = pdt_split(line);
 	if ( strcmp(line, "wait") == 0 )
 		pdt_set_wait(arg);
+	else if ( strcmp(line, "waitfor") == 0 )
+	{
+		// "waitfor [N|Ns] TEXT": a number first is the time limit.
+		char* text = arg;
+		pdt_waitfor_frames = 0;
+		pdt_waitfor_until = 0;
+		if ( *arg >= '0' && *arg <= '9' )
+		{
+			text = pdt_split(arg);
+			if ( strchr(arg, 's') != NULL )
+				pdt_waitfor_until = pdt_time() + (float)atof(arg);
+			else
+				pdt_waitfor_frames = atoi(arg);
+		}
+		if ( *text == 0 )
+		{
+			pdt_log("pdt error waitfor: no text");
+			return;
+		}
+		// Logged before the text is awaited: this line has it too.
+		pdt_log("pdt waitfor %s", text);
+		size_t n = strlen(text);
+		if ( n >= sizeof(pdt_waitfor) ) n = sizeof(pdt_waitfor) - 1;
+		memcpy(pdt_waitfor, text, n);
+		pdt_waitfor[n] = 0;
+	}
 	else if ( strcmp(line, "press") == 0 )
 	{
 		while ( *arg )
@@ -557,6 +691,15 @@ static void pdt_step_script(void)
 {
 	if ( !pdt_script_on || pdt_quit )
 		return;
+	if ( pdt_waitfor[0] )
+	{
+		if ( ( pdt_waitfor_frames > 0 && --pdt_waitfor_frames == 0 ) || ( pdt_waitfor_until > 0 && pdt_time() >= pdt_waitfor_until ) )
+		{
+			pdt_log("pdt failed waitfor '%s': not logged in time", pdt_waitfor);
+			pdt_stop_script();
+		}
+		return;
+	}
 	if ( pdt_wait_frames > 0 )
 	{
 		--pdt_wait_frames;
@@ -569,7 +712,8 @@ static void pdt_step_script(void)
 		pdt_wait_until = 0;
 	}
 	pdt_yield = 0;
-	while ( pdt_line_next < pdt_line_count && pdt_wait_frames == 0 && pdt_wait_until == 0 && !pdt_quit && !pdt_yield )
+	while ( pdt_line_next < pdt_line_count && pdt_wait_frames == 0 && pdt_wait_until == 0 && !pdt_waitfor[0] && !pdt_quit && !pdt_yield
+	        && pdt_script_on )
 		pdt_run_line(pdt_lines[pdt_line_next++]);
 }
 
@@ -603,10 +747,22 @@ void pdt_end_frame(void)
 
 	// A frame's time runs from one pdt_end_frame() to the next: game, system and display together.
 	float now = pdt_time();
+	unsigned int ms = pdt_pd->system->getCurrentTimeMilliseconds();
 	static float last_end = -1;
 	if ( last_end >= 0 )
 	{
 		float frame = now - last_end;
+		// The game's own resetElapsedTime() makes getElapsedTime() count from that moment on, and
+		// pdt_time() cannot always tell (a game resetting it every frame): the millisecond clock, which
+		// nothing resets, has the frame then (to a millisecond), and pdt_time() goes on from it.
+		float frameMs = (float)( ms - pdt_last_end_ms ) / 1000.0f;
+		float off = frameMs - frame;
+		if ( off > 0.003f || off < -0.003f )
+		{
+			pdt_time_base += off;
+			now += off;
+			frame = frameMs;
+		}
 		pdt_period_sum += frame;
 		pdt_period_frames++;
 		if ( frame < pdt_period_min ) pdt_period_min = frame;
@@ -619,6 +775,7 @@ void pdt_end_frame(void)
 		if ( pdt_hist[bin] < 65535 ) pdt_hist[bin]++;
 	}
 	last_end = now;
+	pdt_last_end_ms = ms;
 
 	if ( pdt_report_period > 0 && now - pdt_period_start >= pdt_report_period && pdt_period_frames > 0 )
 	{

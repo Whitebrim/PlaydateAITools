@@ -1,6 +1,7 @@
 // selftest -- a small game to check PlaydateAITools end to end: script input, screenshots,
 // frame times, the trace's load offset. `call load N` adds N units of busy work per frame;
-// `call membench` measures the device's memories (membench.c).
+// `call resetclock 1` resets the elapsed-time clock every frame, as some games do (the frame
+// times must not change); `call membench` measures the device's memories (membench.c).
 
 #include <math.h>
 #include <stdlib.h>
@@ -14,6 +15,7 @@
 static PlaydateAPI* pd;
 static LCDFont* font;
 static int load;
+static int resetClock;
 static float x = 200, y = 120;
 static int presses;
 
@@ -28,6 +30,12 @@ static int command(const char* text, void* userdata)
 	{
 		load = atoi(text + 5);
 		pdt_log("selftest load %d", load);
+		return 1;
+	}
+	if ( strncmp(text, "resetclock ", 11) == 0 )
+	{
+		resetClock = atoi(text + 11);
+		pdt_log("selftest resetclock %d", resetClock);
 		return 1;
 	}
 	if ( strcmp(text, "membench") == 0 )
@@ -48,6 +56,8 @@ static void busy_work(void)
 static int update(void* userdata)
 {
 	(void)userdata;
+	if ( resetClock )
+		pd->system->resetElapsedTime();
 	pdt_begin_frame();
 	if ( benchPending )
 	{
